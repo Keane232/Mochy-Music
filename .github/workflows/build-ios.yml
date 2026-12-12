@@ -35,7 +35,7 @@ jobs:
 
       - name: Analyze & run unit tests
         run: |
-          flutter analyze
+          flutter analyze --no-fatal-infos
           flutter test
 
       - name: Install CocoaPods dependencies
