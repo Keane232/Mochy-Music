@@ -60,6 +60,31 @@ docs/*
 !docs/assets/
 !docs/wiki/
 !docs/modules/
+!docs/KOTLIN_MIGRATION_ANALYSIS.md
+
+# Flutter & Dart
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+.packages
+.pub-cache/
+.pub/
+build/
+coverage/
+
+# iOS & CocoaPods
+ios/Pods/
+ios/.symlinks/
+ios/Flutter/Flutter.framework
+ios/Flutter/Flutter.podspec
+ios/Flutter/Generated.xcconfig
+ios/Flutter/ephemeral/
+ios/Flutter/flutter_export_environment.sh
+ios/Runner/Runner.xcarchive/
+*.ipa
+*.dSYM.zip
+*.dSYM
+Payload/
 
 # Logs, crash dumps & API response dumps
 *.log

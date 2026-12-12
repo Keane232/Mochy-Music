@@ -1,0 +1,374 @@
+import 'package:flutter/material.dart';
+import '../models/track.dart';
+import '../services/audio_player_service.dart';
+
+class PlayerScreen extends StatefulWidget {
+  const PlayerScreen({
+    super.key,
+    required this.audioService,
+  });
+
+  final AudioPlayerService audioService;
+
+  @override
+  State<PlayerScreen> createState() => _PlayerScreenState();
+}
+
+class _PlayerScreenState extends State<PlayerScreen> {
+  bool _showLyrics = false;
+
+  String _formatDuration(Duration d) {
+    final totalSeconds = d.inSeconds;
+    final minutes = totalSeconds ~/ 60;
+    final seconds = totalSeconds % 60;
+    return '$minutes:${seconds.toString().padLeft(2, '0')}';
+  }
+
+  int _activeLyricIndex(List<LyricLine> lines, Duration position) {
+    var active = -1;
+    for (var i = 0; i < lines.length; i++) {
+      final ts = lines[i].timestamp;
+      if (ts != null && ts <= position) {
+        active = i;
+      }
+    }
+    return active;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Now Playing'),
+        actions: [
+          IconButton(
+            tooltip: _showLyrics ? 'Show Artwork' : 'Show SimpMusic Lyrics',
+            icon: Icon(
+              _showLyrics ? Icons.album_rounded : Icons.lyrics_rounded,
+              color: _showLyrics ? const Color(0xFFCBA6F7) : Colors.white,
+            ),
+            onPressed: () => setState(() => _showLyrics = !_showLyrics),
+          ),
+        ],
+      ),
+      body: SafeArea(
+        child: ListenableBuilder(
+          listenable: widget.audioService,
+          builder: (context, _) {
+            final track = widget.audioService.currentTrack;
+            if (track == null) {
+              return const Center(
+                child: Text(
+                  'Nothing playing yet.',
+                  style: TextStyle(color: Color(0xFFA6ADC8)),
+                ),
+              );
+            }
+
+            return Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
+              child: Column(
+                children: [
+                  Expanded(
+                    child: _showLyrics
+                        ? _buildLyricsPanel(track)
+                        : _buildArtworkPanel(track),
+                  ),
+                  const SizedBox(height: 16),
+                  _buildTrackInfo(track),
+                  const SizedBox(height: 12),
+                  _buildProgressBar(),
+                  const SizedBox(height: 12),
+                  _buildControls(),
+                  const SizedBox(height: 12),
+                ],
+              ),
+            );
+          },
+        ),
+      ),
+    );
+  }
+
+  Widget _buildArtworkPanel(SongTrack track) {
+    return Center(
+      child: AspectRatio(
+        aspectRatio: 1,
+        child: Container(
+          decoration: BoxDecoration(
+            color: const Color(0xFF1E1E2E),
+            borderRadius: BorderRadius.circular(24),
+            border: Border.all(color: const Color(0xFF313244)),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: track.thumbnailUrl != null
+              ? Image.network(
+                  track.thumbnailUrl!,
+                  fit: BoxFit.cover,
+                  errorBuilder: (_, __, ___) => const _FallbackArt(),
+                )
+              : const _FallbackArt(),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildLyricsPanel(SongTrack track) {
+    final service = widget.audioService;
+    if (service.isLoadingLyrics) {
+      return const Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            CircularProgressIndicator.adaptive(),
+            SizedBox(height: 12),
+            Text(
+              'Fetching lyrics from SimpMusic...',
+              style: TextStyle(color: Color(0xFFA6ADC8)),
+            ),
+          ],
+        ),
+      );
+    }
+
+    final lyrics = service.lyrics;
+    if (lyrics == null || lyrics.isEmpty) {
+      return Center(
+        child: Text(
+          'No SimpMusic lyrics found for "${track.title}".',
+          textAlign: TextAlign.center,
+          style: const TextStyle(color: Color(0xFFA6ADC8)),
+        ),
+      );
+    }
+
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: const Color(0xFF181825),
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: const Color(0xFF313244)),
+      ),
+      child: StreamBuilder<Duration>(
+        stream: service.player.positionStream,
+        builder: (context, snapshot) {
+          final position = snapshot.data ?? Duration.zero;
+          final activeIdx = lyrics.isSynced
+              ? _activeLyricIndex(lyrics.lines, position)
+              : -1;
+
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                '${lyrics.provider} · ${lyrics.isSynced ? 'Synced' : 'Plain'}',
+                style: const TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: Color(0xFFCBA6F7),
+                ),
+              ),
+              const SizedBox(height: 10),
+              Expanded(
+                child: ListView.builder(
+                  itemCount: lyrics.lines.length,
+                  itemBuilder: (context, index) {
+                    final line = lyrics.lines[index];
+                    final isActive = index == activeIdx;
+                    return InkWell(
+                      onTap: line.timestamp != null
+                          ? () => service.seek(line.timestamp!)
+                          : null,
+                      borderRadius: BorderRadius.circular(8),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 4),
+                        child: Text(
+                          line.text,
+                          style: TextStyle(
+                            fontSize: isActive ? 19 : 16,
+                            fontWeight: isActive ? FontWeight.w700 : FontWeight.w400,
+                            color: isActive
+                                ? Colors.white
+                                : const Color(0xFF9399B2),
+                            height: 1.35,
+                          ),
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _buildTrackInfo(SongTrack track) {
+    final stream = widget.audioService.currentStream;
+    final error = widget.audioService.errorMessage;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                track.title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 20,
+                  fontWeight: FontWeight.w700,
+                  color: Colors.white,
+                ),
+              ),
+            ),
+            if (widget.audioService.isLoadingTrack)
+              const Padding(
+                padding: EdgeInsets.only(left: 8),
+                child: SizedBox(
+                  width: 18,
+                  height: 18,
+                  child: CircularProgressIndicator.adaptive(strokeWidth: 2),
+                ),
+              ),
+          ],
+        ),
+        const SizedBox(height: 4),
+        Text(
+          track.artist,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: const TextStyle(fontSize: 15, color: Color(0xFFBAC2DE)),
+        ),
+        if (stream != null) ...[
+          const SizedBox(height: 8),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+            decoration: BoxDecoration(
+              color: const Color(0xFF313244),
+              borderRadius: BorderRadius.circular(999),
+            ),
+            child: Text(
+              stream.summaryBadge,
+              style: const TextStyle(fontSize: 11, color: Color(0xFF94E2D5)),
+            ),
+          ),
+        ],
+        if (error != null) ...[
+          const SizedBox(height: 8),
+          Text(
+            error,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(fontSize: 12, color: Color(0xFFF38BA8)),
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildProgressBar() {
+    final player = widget.audioService.player;
+    return StreamBuilder<Duration>(
+      stream: player.positionStream,
+      builder: (context, posSnap) {
+        final position = posSnap.data ?? Duration.zero;
+        final total = player.duration ??
+            Duration(seconds: widget.audioService.currentTrack?.durationSeconds ?? 0);
+        final maxMs = total.inMilliseconds > 0 ? total.inMilliseconds.toDouble() : 1.0;
+        final currentMs = position.inMilliseconds.clamp(0, maxMs.toInt()).toDouble();
+
+        return Column(
+          children: [
+            SliderTheme(
+              data: SliderTheme.of(context).copyWith(
+                activeTrackColor: const Color(0xFFCBA6F7),
+                inactiveTrackColor: const Color(0xFF313244),
+                thumbColor: Colors.white,
+                trackHeight: 4,
+              ),
+              child: Slider(
+                value: currentMs,
+                max: maxMs,
+                onChanged: (value) {
+                  widget.audioService.seek(Duration(milliseconds: value.round()));
+                },
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Text(
+                    _formatDuration(position),
+                    style: const TextStyle(fontSize: 12, color: Color(0xFFA6ADC8)),
+                  ),
+                  Text(
+                    _formatDuration(total),
+                    style: const TextStyle(fontSize: 12, color: Color(0xFFA6ADC8)),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _buildControls() {
+    final service = widget.audioService;
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.center,
+      children: [
+        IconButton(
+          iconSize: 36,
+          onPressed: service.hasPrevious ? service.playPrevious : null,
+          icon: const Icon(Icons.skip_previous_rounded),
+        ),
+        const SizedBox(width: 20),
+        Container(
+          decoration: const BoxDecoration(
+            color: Color(0xFFCBA6F7),
+            shape: BoxShape.circle,
+          ),
+          child: IconButton(
+            iconSize: 40,
+            color: const Color(0xFF11111B),
+            onPressed: service.togglePlayPause,
+            icon: Icon(
+              service.isPlaying ? Icons.pause_rounded : Icons.play_arrow_rounded,
+            ),
+          ),
+        ),
+        const SizedBox(width: 20),
+        IconButton(
+          iconSize: 36,
+          onPressed: service.hasNext ? service.playNext : null,
+          icon: const Icon(Icons.skip_next_rounded),
+        ),
+      ],
+    );
+  }
+}
+
+class _FallbackArt extends StatelessWidget {
+  const _FallbackArt();
+
+  @override
+  Widget build(BuildContext context) {
+    return const Center(
+      child: Icon(
+        Icons.music_note_rounded,
+        size: 72,
+        color: Color(0xFFCBA6F7),
+      ),
+    );
+  }
+}

@@ -1,0 +1,61 @@
+name: Build Mochy iOS (Unsigned IPA)
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+      - master
+    paths-ignore:
+      - 'README.md'
+      - 'README_ES.md'
+      - '_android_reference/**'
+  pull_request:
+    branches:
+      - main
+      - master
+
+jobs:
+  build_ios:
+    name: Build iOS Release IPA
+    runs-on: macos-latest
+    if: github.actor != 'dependabot[bot]'
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          cache: true
+
+      - name: Install Dart & Flutter dependencies
+        run: flutter pub get
+
+      - name: Analyze & run unit tests
+        run: |
+          flutter analyze
+          flutter test
+
+      - name: Install CocoaPods dependencies
+        run: |
+          cd ios
+          pod install --repo-update
+
+      - name: Build unsigned iOS app
+        run: flutter build ios --release --no-codesign
+
+      - name: Package Mochy-iOS.ipa
+        run: |
+          rm -rf Payload Mochy-iOS.ipa
+          mkdir -p Payload
+          cp -R build/ios/iphoneos/Runner.app Payload/
+          zip -r -y Mochy-iOS.ipa Payload
+
+      - name: Upload Mochy-iOS.ipa artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Mochy-iOS
+          path: Mochy-iOS.ipa
+          retention-days: 14

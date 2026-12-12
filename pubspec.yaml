@@ -1,0 +1,24 @@
+name: mochy_music
+description: "Mochy Music — Open-source music player forked from Mochy Music (github.com/realidkroo/mochy-music) migrated to Flutter for iOS."
+publish_to: 'none'
+version: 10.2.1+81
+
+environment:
+  sdk: '>=3.4.0 <4.0.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  cupertino_icons: ^1.0.8
+  http: ^1.2.2
+  just_audio: ^0.10.5
+  just_audio_background: ^0.0.1-beta.17
+  audio_session: ^0.2.2
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^5.0.0
+
+flutter:
+  uses-material-design: true
