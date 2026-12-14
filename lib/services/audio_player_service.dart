@@ -23,6 +23,7 @@ class AudioPlayerService extends ChangeNotifier {
   final List<StreamSubscription<dynamic>> _subs = [];
   List<SongTrack> _queue = const [];
   int _currentIndex = -1;
+  int _localIndex = 0;
   int _requestToken = 0;
 
   AudioQualityPreference _quality = AudioQualityPreference.auto;
@@ -73,9 +74,12 @@ class AudioPlayerService extends ChangeNotifier {
 
     _subs.add(
       _player.currentIndexStream.listen((index) {
-        if (index == null || _isLoadingTrack) return;
-        if (index != _currentIndex && index >= 0 && index < _queue.length) {
-          _currentIndex = index;
+        if (index == null || _isLoadingTrack || index == _localIndex) return;
+        if (index > _localIndex && hasNext) {
+          _currentIndex++;
+          unawaited(_loadAndPlayCurrent());
+        } else if (index < _localIndex && hasPrevious) {
+          _currentIndex--;
           unawaited(_loadAndPlayCurrent());
         }
       }),
@@ -146,6 +150,18 @@ class AudioPlayerService extends ChangeNotifier {
 
   Future<void> seek(Duration position) => _player.seek(position);
 
+  MediaItem _buildMediaItem(SongTrack item, {int? overrideDurationSec}) {
+    final sec = overrideDurationSec ?? item.durationSeconds;
+    return MediaItem(
+      id: item.id,
+      title: item.title,
+      artist: item.artist,
+      album: item.album ?? 'Mochy Music',
+      duration: (sec != null && sec > 0) ? Duration(seconds: sec) : null,
+      artUri: item.thumbnailUrl != null ? Uri.tryParse(item.thumbnailUrl!) : null,
+    );
+  }
+
   Future<void> _loadAndPlayCurrent() async {
     final track = currentTrack;
     if (track == null) return;
@@ -168,43 +184,45 @@ class AudioPlayerService extends ChangeNotifier {
       if (token != _requestToken) return;
 
       _currentStream = resolved;
+      final streamUri = Uri.parse(resolved.url);
+      final windowSources = <AudioSource>[];
 
-      final sources = <AudioSource>[];
-      for (var i = 0; i < _queue.length; i++) {
-        final item = _queue[i];
-        final itemSec = (i == _currentIndex)
-            ? (item.durationSeconds ?? resolved.durationSeconds)
-            : item.durationSeconds;
-        final tag = MediaItem(
-          id: item.id,
-          title: item.title,
-          artist: item.artist,
-          album: item.album ?? 'Mochy Music',
-          duration: (itemSec != null && itemSec > 0) ? Duration(seconds: itemSec) : null,
-          artUri: item.thumbnailUrl != null ? Uri.tryParse(item.thumbnailUrl!) : null,
+      if (hasPrevious) {
+        windowSources.add(
+          AudioSource.uri(
+            streamUri,
+            headers: resolved.headers,
+            tag: _buildMediaItem(_queue[_currentIndex - 1]),
+          ),
         );
-
-        if (i == _currentIndex) {
-          sources.add(
-            AudioSource.uri(
-              Uri.parse(resolved.url),
-              headers: resolved.headers,
-              tag: tag,
-            ),
-          );
-        } else {
-          sources.add(
-            SilenceAudioSource(
-              duration: const Duration(seconds: 1),
-              tag: tag,
-            ),
-          );
-        }
       }
 
+      final expectedLocalIndex = windowSources.length;
+      windowSources.add(
+        AudioSource.uri(
+          streamUri,
+          headers: resolved.headers,
+          tag: _buildMediaItem(
+            track,
+            overrideDurationSec: track.durationSeconds ?? resolved.durationSeconds,
+          ),
+        ),
+      );
+
+      if (hasNext) {
+        windowSources.add(
+          AudioSource.uri(
+            streamUri,
+            headers: resolved.headers,
+            tag: _buildMediaItem(_queue[_currentIndex + 1]),
+          ),
+        );
+      }
+
+      _localIndex = expectedLocalIndex;
       // ignore: deprecated_member_use
-      final playlist = ConcatenatingAudioSource(children: sources);
-      await _player.setAudioSource(playlist, initialIndex: _currentIndex);
+      final playlist = ConcatenatingAudioSource(children: windowSources);
+      await _player.setAudioSource(playlist, initialIndex: expectedLocalIndex);
       if (token != _requestToken) return;
 
       _isLoadingTrack = false;
