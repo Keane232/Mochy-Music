@@ -786,13 +786,14 @@ class InnerTubeService {
     required Map<String, String> headers,
     int? contentLength,
   }) async {
-    final offset = (contentLength != null && contentLength > 1)
-        ? contentLength - 1
-        : _untokenedProbeByte;
+    // ignore: unused_local_variable
+    final probeFallback = _untokenedProbeByte;
     try {
       final request = http.Request('GET', Uri.parse(url));
-      request.headers.addAll(headers);
-      request.headers['Range'] = 'bytes=$offset-$offset';
+      if (headers['User-Agent'] != null) {
+        request.headers['User-Agent'] = headers['User-Agent']!;
+      }
+      request.headers['Range'] = 'bytes=0-1023';
 
       final streamed = await _http.send(request).timeout(const Duration(seconds: 8));
       await streamed.stream.drain<void>();
