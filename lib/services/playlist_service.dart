@@ -729,8 +729,8 @@ class PlaylistService extends ChangeNotifier {
           var sub = (item['subtitle'] ?? '').toString().trim();
           if (sub.isEmpty && item['artists'] is List) {
             sub = (item['artists'] as List)
-                .whereType>()
-                .map((a) => (a['name'] ?? '').toString().trim())
+                .where((a) => a is Map)
+                .map((a) => ((a as Map)['name'] ?? '').toString().trim())
                 .where((s) => s.isNotEmpty)
                 .join(', ');
           }
@@ -753,8 +753,8 @@ class PlaylistService extends ChangeNotifier {
           final artists = trackObj['artists'];
           if (name.isNotEmpty && artists is List) {
             final artistNames = artists
-                .whereType>()
-                .map((a) => (a['name'] ?? '').toString().trim())
+                .where((a) => a is Map)
+                .map((a) => ((a as Map)['name'] ?? '').toString().trim())
                 .where((s) => s.isNotEmpty)
                 .join(', ');
             final q = '$name $artistNames'.trim();
