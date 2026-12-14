@@ -1,4 +1,4 @@
-import 'dart:convert';
+﻿import 'dart:convert';
 import 'package:http/http.dart' as http;
 import '../models/track.dart';
 
@@ -559,7 +559,7 @@ class InnerTubeService {
     for (final raw in runs) {
       final run = raw as Map<String, dynamic>;
       final text = run['text'] as String? ?? '';
-      if (text == ' • ' || text.trim() == '•') {
+      if (text == ' â€¢ ' || text.trim() == 'â€¢') {
         if (current.isNotEmpty) {
           result.add(current);
           current = <Map<String, dynamic>>[];
@@ -634,7 +634,7 @@ class InnerTubeService {
         continue;
       }
 
-      final expiresIn = (streamingData['expiresInSeconds'] as num?)?.toInt() ?? 21600;
+      final expiresIn = int.tryParse(streamingData['expiresInSeconds']?.toString() ?? '') ?? 21600;
       final durationSeconds = int.tryParse(
         (response['videoDetails']?['lengthSeconds'] ?? '').toString(),
       );
@@ -655,9 +655,9 @@ class InnerTubeService {
             url: url,
             headers: headers,
             clientName: client.clientName,
-            itag: (format['itag'] as num?)?.toInt() ?? 0,
+            itag: int.tryParse(format['itag']?.toString() ?? '') ?? 0,
             mimeType: format['mimeType'] as String? ?? 'audio/mp4',
-            bitrate: (format['bitrate'] as num?)?.toInt() ?? 0,
+            bitrate: int.tryParse(format['bitrate']?.toString() ?? '') ?? 0,
             expiresInSeconds: expiresIn,
             durationSeconds: durationSeconds,
           );
@@ -715,7 +715,7 @@ class InnerTubeService {
     final audioOnly = adaptive.where((f) {
       final isAudio = f['width'] == null &&
           ((f['mimeType'] as String?)?.startsWith('audio/') ?? false);
-      final bitrate = (f['bitrate'] as num?)?.toInt() ?? 0;
+      final bitrate = int.tryParse(f['bitrate']?.toString() ?? '') ?? 0;
       final url = f['url'] as String?;
       return isAudio && bitrate > 0 && url != null && url.isNotEmpty;
     }).toList();
@@ -759,8 +759,8 @@ class InnerTubeService {
       final bMp4 = isMp4Aac(b) ? 1 : 0;
       if (aMp4 != bMp4) return bMp4.compareTo(aMp4);
 
-      final aBitrate = (a['bitrate'] as num?)?.toInt() ?? 0;
-      final bBitrate = (b['bitrate'] as num?)?.toInt() ?? 0;
+      final aBitrate = int.tryParse(a['bitrate']?.toString() ?? '') ?? 0;
+      final bBitrate = int.tryParse(b['bitrate']?.toString() ?? '') ?? 0;
 
       if (targetBitrate != null) {
         final aUnder = aBitrate <= targetBitrate ? 1 : 0;
@@ -803,3 +803,4 @@ class InnerTubeService {
     }
   }
 }
+

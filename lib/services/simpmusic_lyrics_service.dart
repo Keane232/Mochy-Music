@@ -1,4 +1,4 @@
-import 'dart:convert';
+﻿import 'dart:convert';
 import 'package:http/http.dart' as http;
 import '../models/track.dart';
 
@@ -20,7 +20,7 @@ class SimpMusicLyricEntry {
       title: json['songTitle'] as String?,
       artist: json['artistName'] as String?,
       album: json['albumName'] as String?,
-      durationSeconds: (json['durationSeconds'] as num?)?.toInt(),
+      durationSeconds: int.tryParse(json['durationSeconds']?.toString() ?? ''),
       syncedLyrics: json['syncedLyrics'] as String?,
       plainLyrics: json['plainLyric'] as String?,
       richSyncLyrics: json['richSyncLyrics'] as String?,
@@ -91,7 +91,7 @@ class SimpMusicLyricsService {
   }
 
   /// Mirrors `SimpMusicLyrics.getLyrics`:
-  /// filters by duration ±10s, picks closest duration match, and prefers
+  /// filters by duration Â±10s, picks closest duration match, and prefers
   /// `richSyncLyrics` -> `syncedLyrics` -> `plainLyric`.
   static LyricsResult? pickBestLyrics(
     List<SimpMusicLyricEntry> tracks, {
@@ -170,7 +170,7 @@ class SimpMusicLyricsService {
         lines.add(
           LyricLine(
             timestamp: Duration(minutes: minutes, seconds: seconds, milliseconds: millis),
-            text: text.isEmpty ? '♪' : text,
+            text: text.isEmpty ? 'â™ª' : text,
           ),
         );
       }
@@ -187,3 +187,4 @@ class SimpMusicLyricsService {
     return lines;
   }
 }
+
