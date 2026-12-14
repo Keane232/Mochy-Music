@@ -1,4 +1,4 @@
-import 'dart:async';
+﻿import 'dart:async';
 import 'package:audio_session/audio_session.dart';
 import 'package:flutter/foundation.dart';
 import 'package:just_audio/just_audio.dart';
@@ -48,13 +48,56 @@ class AudioPlayerService extends ChangeNotifier {
   bool get hasNext => _currentIndex + 1 < _queue.length;
   bool get hasPrevious => _currentIndex > 0;
 
+  Duration? get effectiveDuration {
+    final metaSec = currentTrack?.durationSeconds ?? _currentStream?.durationSeconds;
+    if (metaSec != null && metaSec > 0) {
+      return Duration(seconds: metaSec);
+    }
+    return _player.duration;
+  }
+
   void _bindPlayerStreams() {
     _subs.add(
       _player.playerStateStream.listen((state) {
-        if (state.processingState == ProcessingState.completed && hasNext) {
-          unawaited(playNext());
+        if (state.processingState == ProcessingState.completed && !_isLoadingTrack) {
+          if (hasNext) {
+            unawaited(playNext());
+          } else {
+            unawaited(_player.pause());
+            unawaited(_player.seek(Duration.zero));
+          }
         }
         notifyListeners();
+      }),
+    );
+
+    _subs.add(
+      _player.currentIndexStream.listen((index) {
+        if (index == null || _isLoadingTrack) return;
+        if (index != _currentIndex && index >= 0 && index < _queue.length) {
+          _currentIndex = index;
+          unawaited(_loadAndPlayCurrent());
+        }
+      }),
+    );
+
+    _subs.add(
+      _player.positionStream.listen((pos) {
+        if (_isLoadingTrack || !_player.playing) return;
+        final expected = effectiveDuration;
+        final reported = _player.duration;
+        if (expected != null &&
+            expected > Duration.zero &&
+            reported != null &&
+            reported > expected + const Duration(seconds: 5) &&
+            pos >= expected) {
+          if (hasNext) {
+            unawaited(playNext());
+          } else {
+            unawaited(_player.pause());
+            unawaited(_player.seek(Duration.zero));
+          }
+        }
       }),
     );
   }
@@ -125,22 +168,43 @@ class AudioPlayerService extends ChangeNotifier {
       if (token != _requestToken) return;
 
       _currentStream = resolved;
-      final durationSec = track.durationSeconds ?? resolved.durationSeconds;
 
-      await _player.setAudioSource(
-        AudioSource.uri(
-          Uri.parse(resolved.url),
-          headers: resolved.headers,
-          tag: MediaItem(
-            id: track.id,
-            title: track.title,
-            artist: track.artist,
-            album: track.album ?? 'Mochy Music',
-            duration: durationSec != null ? Duration(seconds: durationSec) : null,
-            artUri: track.thumbnailUrl != null ? Uri.tryParse(track.thumbnailUrl!) : null,
-          ),
-        ),
-      );
+      final sources = <AudioSource>[];
+      for (var i = 0; i < _queue.length; i++) {
+        final item = _queue[i];
+        final itemSec = (i == _currentIndex)
+            ? (item.durationSeconds ?? resolved.durationSeconds)
+            : item.durationSeconds;
+        final tag = MediaItem(
+          id: item.id,
+          title: item.title,
+          artist: item.artist,
+          album: item.album ?? 'Mochy Music',
+          duration: (itemSec != null && itemSec > 0) ? Duration(seconds: itemSec) : null,
+          artUri: item.thumbnailUrl != null ? Uri.tryParse(item.thumbnailUrl!) : null,
+        );
+
+        if (i == _currentIndex) {
+          sources.add(
+            AudioSource.uri(
+              Uri.parse(resolved.url),
+              headers: resolved.headers,
+              tag: tag,
+            ),
+          );
+        } else {
+          sources.add(
+            SilenceAudioSource(
+              duration: const Duration(seconds: 1),
+              tag: tag,
+            ),
+          );
+        }
+      }
+
+      // ignore: deprecated_member_use
+      final playlist = ConcatenatingAudioSource(children: sources);
+      await _player.setAudioSource(playlist, initialIndex: _currentIndex);
       if (token != _requestToken) return;
 
       _isLoadingTrack = false;

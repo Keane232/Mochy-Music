@@ -1,4 +1,4 @@
-// ignore: deprecated_member_use
+﻿// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import '../models/track.dart';
 import '../services/audio_player_service.dart';
@@ -163,7 +163,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                '${lyrics.provider} · ${lyrics.isSynced ? 'Synced' : 'Plain'}',
+                '${lyrics.provider} Â· ${lyrics.isSynced ? 'Synced' : 'Plain'}',
                 style: const TextStyle(
                   fontSize: 12,
                   fontWeight: FontWeight.w600,
@@ -279,8 +279,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
       stream: player.positionStream,
       builder: (context, posSnap) {
         final position = posSnap.data ?? Duration.zero;
-        final total = player.duration ??
-            Duration(seconds: widget.audioService.currentTrack?.durationSeconds ?? 0);
+        final total = widget.audioService.effectiveDuration ?? Duration.zero;
         final maxMs = total.inMilliseconds > 0 ? total.inMilliseconds.toDouble() : 1.0;
         final currentMs = position.inMilliseconds.clamp(0, maxMs.toInt()).toDouble();
 
