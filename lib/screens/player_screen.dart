@@ -1,5 +1,8 @@
+import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:http/http.dart' as http;
 import '../models/track.dart';
 import '../services/audio_player_service.dart';
 import '../services/download_service.dart';
@@ -18,13 +21,54 @@ class PlayerScreen extends StatefulWidget {
 
 class _PlayerScreenState extends State<PlayerScreen> {
   final DownloadService _downloads = DownloadService.instance;
+  final ScrollController _lyricsScrollController = ScrollController();
+
   bool _showLyrics = false;
+  int _lastAutoScrolledIndex = -1;
+
+  bool _showTranslation = false;
+  bool _isTranslating = false;
+  String? _translatedTrackId;
+  List<String> _translatedLines = const [];
+
+  @override
+  void dispose() {
+    _lyricsScrollController.dispose();
+    super.dispose();
+  }
 
   String _formatDuration(Duration d) {
     final totalSeconds = d.inSeconds;
     final minutes = totalSeconds ~/ 60;
     final seconds = totalSeconds % 60;
     return '$minutes:${seconds.toString().padLeft(2, '0')}';
+  }
+
+  String _cleanLyricText(String raw) {
+    var text = raw.replaceAll(
+      RegExp(r'<\d{1,2}:\d{2}(?::\d{2})?(?:\.\d{1,3})?>'),
+      ' ',
+    );
+    text = text
+        .replaceAll('&#x27;', "'")
+        .replaceAll('&#39;', "'")
+        .replaceAll('&apos;', "'")
+        .replaceAll('&quot;', '"')
+        .replaceAll('&amp;', '&')
+        .replaceAll('&lt;', '<')
+        .replaceAll('&gt;', '>');
+    return text.replaceAll(RegExp(r'\s+'), ' ').trim();
+  }
+
+  List<LyricLine> _cleanedLines(LyricsResult lyrics) {
+    final cleaned = <LyricLine>[];
+    for (final line in lyrics.lines) {
+      final text = _cleanLyricText(line.text);
+      if (text.isNotEmpty) {
+        cleaned.add(LyricLine(timestamp: line.timestamp, text: text));
+      }
+    }
+    return cleaned;
   }
 
   int _activeLyricIndex(List<LyricLine> lines, Duration position) {
@@ -36,6 +80,78 @@ class _PlayerScreenState extends State<PlayerScreen> {
       }
     }
     return active;
+  }
+
+  void _scheduleLyricsAutoScroll(int activeIdx, int totalCount) {
+    if (activeIdx < 0 || activeIdx == _lastAutoScrolledIndex) return;
+    _lastAutoScrolledIndex = activeIdx;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_lyricsScrollController.hasClients) return;
+      final maxScroll = _lyricsScrollController.position.maxScrollExtent;
+      if (maxScroll <= 0 || totalCount <= 1) return;
+      final itemHeight = _showTranslation ? 64.0 : 42.0;
+      final target = (activeIdx * itemHeight - 110.0).clamp(0.0, maxScroll);
+      unawaited(
+        _lyricsScrollController.animateTo(
+          target,
+          duration: const Duration(milliseconds: 260),
+          curve: Curves.easeOut,
+        ),
+      );
+    });
+  }
+
+  Future<void> _toggleTranslateLyrics(SongTrack track, List<LyricLine> lines) async {
+    if (_isTranslating) return;
+
+    if (_translatedTrackId == track.id && _translatedLines.length == lines.length) {
+      setState(() => _showTranslation = !_showTranslation);
+      return;
+    }
+
+    setState(() {
+      _isTranslating = true;
+      _showTranslation = true;
+    });
+
+    try {
+      final joined = lines.map((l) => l.text).join('\n');
+      final uri = Uri.parse(
+        'https://translate.googleapis.com/translate_a/single'
+        '?client=gtx&sl=auto&tl=es&dt=t&q=${Uri.encodeComponent(joined)}',
+      );
+      final resp = await http.get(uri).timeout(const Duration(seconds: 12));
+      if (resp.statusCode != 200) {
+        throw Exception('HTTP ${resp.statusCode}');
+      }
+
+      final decoded = jsonDecode(resp.body);
+      final buffer = StringBuffer();
+      if (decoded is List && decoded.isNotEmpty && decoded[0] is List) {
+        for (final segment in decoded[0] as List) {
+          if (segment is List && segment.isNotEmpty && segment[0] is String) {
+            buffer.write(segment[0]);
+          }
+        }
+      }
+
+      final split = buffer.toString().split('\n');
+      if (!mounted) return;
+      setState(() {
+        _translatedTrackId = track.id;
+        _translatedLines = split;
+        _isTranslating = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _isTranslating = false;
+        _showTranslation = false;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('No se pudo traducir la letra: $e')),
+      );
+    }
   }
 
   Future<void> _toggleDownload(SongTrack track) async {
@@ -107,7 +223,12 @@ class _PlayerScreenState extends State<PlayerScreen> {
               _showLyrics ? Icons.album_rounded : Icons.lyrics_rounded,
               color: _showLyrics ? const Color(0xFFCBA6F7) : Colors.white,
             ),
-            onPressed: () => setState(() => _showLyrics = !_showLyrics),
+            onPressed: () {
+              setState(() {
+                _showLyrics = !_showLyrics;
+                _lastAutoScrolledIndex = -1;
+              });
+            },
           ),
         ],
       ),
@@ -199,7 +320,9 @@ class _PlayerScreenState extends State<PlayerScreen> {
     }
 
     final lyrics = service.lyrics;
-    if (lyrics == null || lyrics.isEmpty) {
+    final lines = lyrics != null ? _cleanedLines(lyrics) : const <LyricLine>[];
+
+    if (lyrics == null || lines.isEmpty) {
       return Center(
         child: Text(
           'No SimpMusic lyrics found for "${track.title}".',
@@ -208,6 +331,9 @@ class _PlayerScreenState extends State<PlayerScreen> {
         ),
       );
     }
+
+    final hasTranslation =
+        _showTranslation && _translatedTrackId == track.id && _translatedLines.isNotEmpty;
 
     return Container(
       width: double.infinity,
@@ -222,44 +348,100 @@ class _PlayerScreenState extends State<PlayerScreen> {
         builder: (context, snapshot) {
           final position = snapshot.data ?? Duration.zero;
           final activeIdx = lyrics.isSynced
-              ? _activeLyricIndex(lyrics.lines, position)
+              ? _activeLyricIndex(lines, position)
               : -1;
+
+          if (lyrics.isSynced) {
+            _scheduleLyricsAutoScroll(activeIdx, lines.length);
+          }
 
           return Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(
-                '${lyrics.provider} · ${lyrics.isSynced ? 'Synced' : 'Plain'}',
-                style: const TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w600,
-                  color: Color(0xFFCBA6F7),
-                ),
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      '${lyrics.provider} · ${lyrics.isSynced ? 'Synced' : 'Plain'}',
+                      style: const TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: Color(0xFFCBA6F7),
+                      ),
+                    ),
+                  ),
+                  if (_isTranslating)
+                    const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator.adaptive(strokeWidth: 2),
+                    )
+                  else
+                    TextButton.icon(
+                      style: TextButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                        minimumSize: Size.zero,
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        foregroundColor: hasTranslation
+                            ? const Color(0xFF94E2D5)
+                            : const Color(0xFFBAC2DE),
+                      ),
+                      onPressed: () => _toggleTranslateLyrics(track, lines),
+                      icon: const Icon(Icons.translate_rounded, size: 16),
+                      label: Text(
+                        hasTranslation ? 'Ocultar ES' : 'Traducir ES',
+                        style: const TextStyle(fontSize: 12),
+                      ),
+                    ),
+                ],
               ),
               const SizedBox(height: 10),
               Expanded(
                 child: ListView.builder(
-                  itemCount: lyrics.lines.length,
+                  controller: _lyricsScrollController,
+                  itemCount: lines.length,
                   itemBuilder: (context, index) {
-                    final line = lyrics.lines[index];
+                    final line = lines[index];
                     final isActive = index == activeIdx;
+                    final translated = (hasTranslation && index < _translatedLines.length)
+                        ? _translatedLines[index].trim()
+                        : '';
+
                     return InkWell(
                       onTap: line.timestamp != null
                           ? () => service.seek(line.timestamp!)
                           : null,
                       borderRadius: BorderRadius.circular(8),
                       child: Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 4),
-                        child: Text(
-                          line.text,
-                          style: TextStyle(
-                            fontSize: isActive ? 19 : 16,
-                            fontWeight: isActive ? FontWeight.w700 : FontWeight.w400,
-                            color: isActive
-                                ? Colors.white
-                                : const Color(0xFF9399B2),
-                            height: 1.35,
-                          ),
+                        padding: const EdgeInsets.symmetric(vertical: 7, horizontal: 4),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              line.text,
+                              style: TextStyle(
+                                fontSize: isActive ? 19 : 16,
+                                fontWeight: isActive ? FontWeight.w700 : FontWeight.w400,
+                                color: isActive
+                                    ? Colors.white
+                                    : const Color(0xFF9399B2),
+                                height: 1.35,
+                              ),
+                            ),
+                            if (translated.isNotEmpty) ...[
+                              const SizedBox(height: 2),
+                              Text(
+                                translated,
+                                style: TextStyle(
+                                  fontSize: isActive ? 14 : 13,
+                                  fontStyle: FontStyle.italic,
+                                  color: isActive
+                                      ? const Color(0xFF94E2D5)
+                                      : const Color(0xFF7F849C),
+                                ),
+                              ),
+                            ],
+                          ],
                         ),
                       ),
                     );

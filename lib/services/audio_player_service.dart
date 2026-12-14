@@ -172,6 +172,58 @@ class AudioPlayerService extends ChangeNotifier {
     );
   }
 
+  Future<void> _setAndPlayUri({
+    required SongTrack track,
+    required Uri activeUri,
+    required Map<String, String> activeHeaders,
+    required ResolvedAudioStream resolved,
+  }) async {
+    await _player.stop();
+
+    final windowSources = <AudioSource>[];
+    if (hasPrevious) {
+      windowSources.add(
+        AudioSource.uri(
+          activeUri,
+          headers: activeHeaders,
+          tag: _buildMediaItem(_queue[_currentIndex - 1]),
+        ),
+      );
+    }
+
+    final expectedLocalIndex = windowSources.length;
+    windowSources.add(
+      AudioSource.uri(
+        activeUri,
+        headers: activeHeaders,
+        tag: _buildMediaItem(
+          track,
+          overrideDurationSec: track.durationSeconds ?? resolved.durationSeconds,
+        ),
+      ),
+    );
+
+    if (hasNext) {
+      windowSources.add(
+        AudioSource.uri(
+          activeUri,
+          headers: activeHeaders,
+          tag: _buildMediaItem(_queue[_currentIndex + 1]),
+        ),
+      );
+    }
+
+    _localIndex = expectedLocalIndex;
+    // ignore: deprecated_member_use
+    final playlist = ConcatenatingAudioSource(
+      useLazyPreparation: true,
+      children: windowSources,
+    );
+    await _player
+        .setAudioSource(playlist, initialIndex: expectedLocalIndex)
+        .timeout(const Duration(seconds: 15));
+  }
+
   Future<void> _loadAndPlayCurrent() async {
     final track = currentTrack;
     if (track == null) return;
@@ -190,14 +242,8 @@ class AudioPlayerService extends ChangeNotifier {
       await _downloads.ensureInitialized();
       final localAudioPath = _downloads.localAudioPathFor(track.id);
 
-      late final Uri activeUri;
-      late final Map<String, String> activeHeaders;
-      late final ResolvedAudioStream resolved;
-
       if (localAudioPath != null) {
-        activeUri = Uri.file(localAudioPath);
-        activeHeaders = const {};
-        resolved = ResolvedAudioStream(
+        final resolved = ResolvedAudioStream(
           url: localAudioPath,
           headers: const {},
           clientName: 'OFFLINE',
@@ -207,57 +253,60 @@ class AudioPlayerService extends ChangeNotifier {
           expiresInSeconds: 0,
           durationSeconds: track.durationSeconds,
         );
-      } else {
-        resolved = await _innerTube.resolveAudioStream(
-          track.id,
-          quality: _quality,
+        _currentStream = resolved;
+        await _setAndPlayUri(
+          track: track,
+          activeUri: Uri.file(localAudioPath),
+          activeHeaders: const {},
+          resolved: resolved,
         );
         if (token != _requestToken) return;
-        activeUri = Uri.parse(resolved.url);
-        activeHeaders = resolved.headers;
+        _isLoadingTrack = false;
+        notifyListeners();
+        await _player.play();
+        return;
       }
 
-      _currentStream = resolved;
-      final windowSources = <AudioSource>[];
-
-      if (hasPrevious) {
-        windowSources.add(
-          AudioSource.uri(
-            activeUri,
-            headers: activeHeaders,
-            tag: _buildMediaItem(_queue[_currentIndex - 1]),
-          ),
-        );
-      }
-
-      final expectedLocalIndex = windowSources.length;
-      windowSources.add(
-        AudioSource.uri(
-          activeUri,
-          headers: activeHeaders,
-          tag: _buildMediaItem(
-            track,
-            overrideDurationSec: track.durationSeconds ?? resolved.durationSeconds,
-          ),
-        ),
+      var resolved = await _innerTube.resolveAudioStream(
+        track.id,
+        quality: _quality,
       );
-
-      if (hasNext) {
-        windowSources.add(
-          AudioSource.uri(
-            activeUri,
-            headers: activeHeaders,
-            tag: _buildMediaItem(_queue[_currentIndex + 1]),
-          ),
-        );
-      }
-
-      _localIndex = expectedLocalIndex;
-      // ignore: deprecated_member_use
-      final playlist = ConcatenatingAudioSource(children: windowSources);
-      await _player.setAudioSource(playlist, initialIndex: expectedLocalIndex);
       if (token != _requestToken) return;
 
+      _currentStream = resolved;
+      final ua = resolved.headers['User-Agent'];
+      final cleanHeaders = (ua != null && ua.isNotEmpty) ? {'User-Agent': ua} : const <String, String>{};
+
+      try {
+        await _setAndPlayUri(
+          track: track,
+          activeUri: Uri.parse(resolved.url),
+          activeHeaders: cleanHeaders,
+          resolved: resolved,
+        );
+      } catch (_) {
+        if (token != _requestToken) return;
+        // Reintentar una vez con calidad media si el primer flujo falla en AVPlayer
+        final fallbackQuality = _quality == AudioQualityPreference.medium
+            ? AudioQualityPreference.low
+            : AudioQualityPreference.medium;
+        resolved = await _innerTube.resolveAudioStream(
+          track.id,
+          quality: fallbackQuality,
+        );
+        if (token != _requestToken) return;
+        _currentStream = resolved;
+        final fbUa = resolved.headers['User-Agent'];
+        final fbHeaders = (fbUa != null && fbUa.isNotEmpty) ? {'User-Agent': fbUa} : const <String, String>{};
+        await _setAndPlayUri(
+          track: track,
+          activeUri: Uri.parse(resolved.url),
+          activeHeaders: fbHeaders,
+          resolved: resolved,
+        );
+      }
+
+      if (token != _requestToken) return;
       _isLoadingTrack = false;
       notifyListeners();
       await _player.play();
