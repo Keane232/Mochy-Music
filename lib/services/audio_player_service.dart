@@ -1,9 +1,10 @@
-﻿import 'dart:async';
+import 'dart:async';
 import 'package:audio_session/audio_session.dart';
 import 'package:flutter/foundation.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:just_audio_background/just_audio_background.dart';
 import '../models/track.dart';
+import 'download_service.dart';
 import 'innertube_client.dart';
 import 'simpmusic_lyrics_service.dart';
 
@@ -11,13 +12,16 @@ class AudioPlayerService extends ChangeNotifier {
   AudioPlayerService({
     InnerTubeService? innerTube,
     SimpMusicLyricsService? lyricsService,
+    DownloadService? downloadService,
   })  : _innerTube = innerTube ?? InnerTubeService(),
-        _lyricsService = lyricsService ?? SimpMusicLyricsService() {
+        _lyricsService = lyricsService ?? SimpMusicLyricsService(),
+        _downloads = downloadService ?? DownloadService.instance {
     _bindPlayerStreams();
   }
 
   final InnerTubeService _innerTube;
   final SimpMusicLyricsService _lyricsService;
+  final DownloadService _downloads;
   final AudioPlayer _player = AudioPlayer();
 
   final List<StreamSubscription<dynamic>> _subs = [];
@@ -109,6 +113,7 @@ class AudioPlayerService extends ChangeNotifier {
   Future<void> initAudioSession() async {
     final session = await AudioSession.instance;
     await session.configure(const AudioSessionConfiguration.music());
+    await _downloads.ensureInitialized();
   }
 
   void setQuality(AudioQualityPreference nextQuality) {
@@ -152,13 +157,18 @@ class AudioPlayerService extends ChangeNotifier {
 
   MediaItem _buildMediaItem(SongTrack item, {int? overrideDurationSec}) {
     final sec = overrideDurationSec ?? item.durationSeconds;
+    final localThumb = _downloads.localThumbPathFor(item.id);
+    final artUri = localThumb != null
+        ? Uri.file(localThumb)
+        : (item.thumbnailUrl != null ? Uri.tryParse(item.thumbnailUrl!) : null);
+
     return MediaItem(
       id: item.id,
       title: item.title,
       artist: item.artist,
       album: item.album ?? 'Mochy Music',
       duration: (sec != null && sec > 0) ? Duration(seconds: sec) : null,
-      artUri: item.thumbnailUrl != null ? Uri.tryParse(item.thumbnailUrl!) : null,
+      artUri: artUri,
     );
   }
 
@@ -177,21 +187,44 @@ class AudioPlayerService extends ChangeNotifier {
     unawaited(_loadLyricsFor(track, token));
 
     try {
-      final resolved = await _innerTube.resolveAudioStream(
-        track.id,
-        quality: _quality,
-      );
-      if (token != _requestToken) return;
+      await _downloads.ensureInitialized();
+      final localAudioPath = _downloads.localAudioPathFor(track.id);
+
+      late final Uri activeUri;
+      late final Map<String, String> activeHeaders;
+      late final ResolvedAudioStream resolved;
+
+      if (localAudioPath != null) {
+        activeUri = Uri.file(localAudioPath);
+        activeHeaders = const {};
+        resolved = ResolvedAudioStream(
+          url: localAudioPath,
+          headers: const {},
+          clientName: 'OFFLINE',
+          itag: 0,
+          mimeType: 'audio/mp4',
+          bitrate: 128000,
+          expiresInSeconds: 0,
+          durationSeconds: track.durationSeconds,
+        );
+      } else {
+        resolved = await _innerTube.resolveAudioStream(
+          track.id,
+          quality: _quality,
+        );
+        if (token != _requestToken) return;
+        activeUri = Uri.parse(resolved.url);
+        activeHeaders = resolved.headers;
+      }
 
       _currentStream = resolved;
-      final streamUri = Uri.parse(resolved.url);
       final windowSources = <AudioSource>[];
 
       if (hasPrevious) {
         windowSources.add(
           AudioSource.uri(
-            streamUri,
-            headers: resolved.headers,
+            activeUri,
+            headers: activeHeaders,
             tag: _buildMediaItem(_queue[_currentIndex - 1]),
           ),
         );
@@ -200,8 +233,8 @@ class AudioPlayerService extends ChangeNotifier {
       final expectedLocalIndex = windowSources.length;
       windowSources.add(
         AudioSource.uri(
-          streamUri,
-          headers: resolved.headers,
+          activeUri,
+          headers: activeHeaders,
           tag: _buildMediaItem(
             track,
             overrideDurationSec: track.durationSeconds ?? resolved.durationSeconds,
@@ -212,8 +245,8 @@ class AudioPlayerService extends ChangeNotifier {
       if (hasNext) {
         windowSources.add(
           AudioSource.uri(
-            streamUri,
-            headers: resolved.headers,
+            activeUri,
+            headers: activeHeaders,
             tag: _buildMediaItem(_queue[_currentIndex + 1]),
           ),
         );

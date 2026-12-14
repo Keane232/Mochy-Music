@@ -1,8 +1,9 @@
 import 'dart:async';
-// ignore: deprecated_member_use
+import 'dart:io';
 import 'package:flutter/material.dart';
 import '../models/track.dart';
 import '../services/audio_player_service.dart';
+import '../services/download_service.dart';
 import '../services/innertube_client.dart';
 import 'about_credits_screen.dart';
 import 'player_screen.dart';
@@ -23,6 +24,7 @@ class HomeSearchScreen extends StatefulWidget {
 
 class _HomeSearchScreenState extends State<HomeSearchScreen> {
   final TextEditingController _searchController = TextEditingController();
+  final DownloadService _downloads = DownloadService.instance;
   Timer? _debounce;
 
   List<String> _suggestions = const [];
@@ -30,7 +32,14 @@ class _HomeSearchScreenState extends State<HomeSearchScreen> {
   String? _continuation;
   bool _isSearching = false;
   bool _isLoadingMore = false;
+  bool _showOnlyDownloads = false;
   String? _searchError;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_downloads.ensureInitialized());
+  }
 
   @override
   void dispose() {
@@ -49,7 +58,10 @@ class _HomeSearchScreenState extends State<HomeSearchScreen> {
       try {
         final result = await widget.innerTube.searchSuggestions(value);
         if (!mounted) return;
-        setState(() => _suggestions = result.queries);
+        setState(() {
+          _showOnlyDownloads = false;
+          _suggestions = result.queries;
+        });
       } catch (_) {
         // Ignore suggestion failures silently while typing.
       }
@@ -63,6 +75,7 @@ class _HomeSearchScreenState extends State<HomeSearchScreen> {
     FocusScope.of(context).unfocus();
 
     setState(() {
+      _showOnlyDownloads = false;
       _isSearching = true;
       _searchError = null;
       _suggestions = const [];
@@ -113,12 +126,81 @@ class _HomeSearchScreenState extends State<HomeSearchScreen> {
     );
   }
 
+  Future<void> _handleDownloadTap(SongTrack track) async {
+    if (_downloads.isDownloading(track.id)) return;
+    if (_downloads.isDownloaded(track.id)) {
+      final confirm = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          backgroundColor: const Color(0xFF1E1E2E),
+          title: const Text('Remove offline download?'),
+          content: Text('Delete "${track.title}" from offline storage?'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: const Text('Cancel'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: const Text(
+                'Delete',
+                style: TextStyle(color: Color(0xFFF38BA8)),
+              ),
+            ),
+          ],
+        ),
+      );
+      if (confirm == true) {
+        await _downloads.deleteDownload(track.id);
+      }
+      return;
+    }
+
+    await _downloads.downloadTrack(
+      track,
+      innerTube: widget.innerTube,
+      quality: widget.audioService.quality,
+    );
+    if (!mounted) return;
+    final err = _downloads.errorFor(track.id);
+    if (err != null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Download failed: $err')),
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
         title: const Text('Mochy Music'),
         actions: [
+          ListenableBuilder(
+            listenable: _downloads,
+            builder: (context, _) {
+              final count = _downloads.downloadedTracks.length;
+              return IconButton(
+                tooltip: 'Offline Downloads ($count)',
+                icon: Badge(
+                  isLabelVisible: count > 0,
+                  label: Text('$count'),
+                  child: Icon(
+                    _showOnlyDownloads
+                        ? Icons.offline_pin_rounded
+                        : Icons.download_for_offline_outlined,
+                    color: _showOnlyDownloads ? const Color(0xFF94E2D5) : null,
+                  ),
+                ),
+                onPressed: () {
+                  setState(() {
+                    _showOnlyDownloads = !_showOnlyDownloads;
+                    _suggestions = const [];
+                  });
+                },
+              );
+            },
+          ),
           ListenableBuilder(
             listenable: widget.audioService,
             builder: (context, _) {
@@ -189,7 +271,12 @@ class _HomeSearchScreenState extends State<HomeSearchScreen> {
               ),
             ),
           ),
-          Expanded(child: _buildBody()),
+          Expanded(
+            child: ListenableBuilder(
+              listenable: _downloads,
+              builder: (context, _) => _buildBody(),
+            ),
+          ),
           _buildMiniPlayer(),
         ],
       ),
@@ -216,7 +303,7 @@ class _HomeSearchScreenState extends State<HomeSearchScreen> {
       return const Center(child: CircularProgressIndicator.adaptive());
     }
 
-    if (_searchError != null) {
+    if (_searchError != null && !_showOnlyDownloads) {
       return Center(
         child: Padding(
           padding: const EdgeInsets.all(24),
@@ -229,23 +316,64 @@ class _HomeSearchScreenState extends State<HomeSearchScreen> {
       );
     }
 
-    if (_results.isEmpty) {
-      return const Center(
-        child: Padding(
-          padding: EdgeInsets.all(32),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(Icons.headphones_rounded, size: 56, color: Color(0xFFCBA6F7)),
-              SizedBox(height: 14),
-              Text(
-                'Search songs via InnerTube & play with SimpMusic lyrics.',
-                textAlign: TextAlign.center,
-                style: TextStyle(color: Color(0xFFA6ADC8), fontSize: 15),
-              ),
-            ],
+    final offlineTracks = _downloads.downloadedTracks;
+    if (_showOnlyDownloads || _results.isEmpty) {
+      if (offlineTracks.isEmpty) {
+        return const Center(
+          child: Padding(
+            padding: EdgeInsets.all(32),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(Icons.headphones_rounded, size: 56, color: Color(0xFFCBA6F7)),
+                SizedBox(height: 14),
+                Text(
+                  'Search songs via InnerTube & download tracks for offline playback.',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: Color(0xFFA6ADC8), fontSize: 15),
+                ),
+              ],
+            ),
           ),
-        ),
+        );
+      }
+
+      return Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+            child: Row(
+              children: [
+                const Icon(Icons.offline_pin_rounded, size: 18, color: Color(0xFF94E2D5)),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'Downloaded Songs (${offlineTracks.length})',
+                    style: const TextStyle(
+                      fontWeight: FontWeight.w600,
+                      color: Colors.white,
+                    ),
+                  ),
+                ),
+                TextButton.icon(
+                  onPressed: () {
+                    widget.audioService.playQueue(offlineTracks, initialIndex: 0);
+                    _openPlayer();
+                  },
+                  icon: const Icon(Icons.play_arrow_rounded, size: 18),
+                  label: const Text('Play All'),
+                ),
+              ],
+            ),
+          ),
+          Expanded(
+            child: ListView.builder(
+              itemCount: offlineTracks.length,
+              itemBuilder: (context, index) =>
+                  _buildTrackTile(offlineTracks, index),
+            ),
+          ),
+        ],
       );
     }
 
@@ -265,45 +393,100 @@ class _HomeSearchScreenState extends State<HomeSearchScreen> {
             ),
           );
         }
-
-        final track = _results[index];
-        return ListTile(
-          leading: ClipRRect(
-            borderRadius: BorderRadius.circular(8),
-            child: track.thumbnailUrl != null
-                ? Image.network(
-                    track.thumbnailUrl!,
-                    width: 48,
-                    height: 48,
-                    fit: BoxFit.cover,
-                    errorBuilder: (_, __, ___) => _thumbPlaceholder(),
-                  )
-                : _thumbPlaceholder(),
-          ),
-          title: Text(
-            track.title,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-          ),
-          subtitle: Text(
-            '${track.artist} · ${track.formattedDuration}',
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: const TextStyle(color: Color(0xFFA6ADC8)),
-          ),
-          onTap: () {
-            widget.audioService.playQueue(_results, initialIndex: index);
-            _openPlayer();
-          },
-        );
+        return _buildTrackTile(_results, index);
       },
     );
   }
 
-  Widget _thumbPlaceholder() {
+  Widget _buildTrackTile(List<SongTrack> sourceList, int index) {
+    final track = sourceList[index];
+    final isDownloaded = _downloads.isDownloaded(track.id);
+    final isDownloading = _downloads.isDownloading(track.id);
+    final progress = _downloads.progressFor(track.id);
+
+    return ListTile(
+      leading: _buildTrackThumb(track, size: 48),
+      title: Text(
+        track.title,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+      ),
+      subtitle: Row(
+        children: [
+          if (isDownloaded) ...[
+            const Icon(Icons.offline_pin_rounded, size: 14, color: Color(0xFF94E2D5)),
+            const SizedBox(width: 4),
+          ],
+          Expanded(
+            child: Text(
+              '${track.artist} · ${track.formattedDuration}',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(color: Color(0xFFA6ADC8)),
+            ),
+          ),
+        ],
+      ),
+      trailing: isDownloading
+          ? SizedBox(
+              width: 36,
+              height: 36,
+              child: Padding(
+                padding: const EdgeInsets.all(8),
+                child: CircularProgressIndicator(
+                  strokeWidth: 2.5,
+                  value: (progress != null && progress > 0) ? progress : null,
+                  color: const Color(0xFF94E2D5),
+                ),
+              ),
+            )
+          : IconButton(
+              tooltip: isDownloaded ? 'Downloaded offline' : 'Download offline',
+              icon: Icon(
+                isDownloaded
+                    ? Icons.download_done_rounded
+                    : Icons.download_rounded,
+                color: isDownloaded
+                    ? const Color(0xFF94E2D5)
+                    : const Color(0xFFA6ADC8),
+              ),
+              onPressed: () => _handleDownloadTap(track),
+            ),
+      onTap: () {
+        widget.audioService.playQueue(sourceList, initialIndex: index);
+        _openPlayer();
+      },
+    );
+  }
+
+  Widget _buildTrackThumb(SongTrack track, {required double size}) {
+    final localThumb = _downloads.localThumbPathFor(track.id);
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(8),
+      child: localThumb != null
+          ? Image.file(
+              File(localThumb),
+              width: size,
+              height: size,
+              fit: BoxFit.cover,
+              errorBuilder: (_, __, ___) => _thumbPlaceholder(size: size),
+            )
+          : (track.thumbnailUrl != null
+              ? Image.network(
+                  track.thumbnailUrl!,
+                  width: size,
+                  height: size,
+                  fit: BoxFit.cover,
+                  errorBuilder: (_, __, ___) => _thumbPlaceholder(size: size),
+                )
+              : _thumbPlaceholder(size: size)),
+    );
+  }
+
+  Widget _thumbPlaceholder({double size = 48}) {
     return Container(
-      width: 48,
-      height: 48,
+      width: size,
+      height: size,
       color: const Color(0xFF313244),
       child: const Icon(Icons.music_note_rounded, color: Color(0xFFCBA6F7)),
     );
@@ -330,18 +513,7 @@ class _HomeSearchScreenState extends State<HomeSearchScreen> {
               ),
               child: Row(
                 children: [
-                  ClipRRect(
-                    borderRadius: BorderRadius.circular(8),
-                    child: track.thumbnailUrl != null
-                        ? Image.network(
-                            track.thumbnailUrl!,
-                            width: 42,
-                            height: 42,
-                            fit: BoxFit.cover,
-                            errorBuilder: (_, __, ___) => _thumbPlaceholder(),
-                          )
-                        : _thumbPlaceholder(),
-                  ),
+                  _buildTrackThumb(track, size: 42),
                   const SizedBox(width: 12),
                   Expanded(
                     child: Column(

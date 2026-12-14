@@ -1,7 +1,8 @@
-﻿// ignore: deprecated_member_use
+import 'dart:io';
 import 'package:flutter/material.dart';
 import '../models/track.dart';
 import '../services/audio_player_service.dart';
+import '../services/download_service.dart';
 
 class PlayerScreen extends StatefulWidget {
   const PlayerScreen({
@@ -16,6 +17,7 @@ class PlayerScreen extends StatefulWidget {
 }
 
 class _PlayerScreenState extends State<PlayerScreen> {
+  final DownloadService _downloads = DownloadService.instance;
   bool _showLyrics = false;
 
   String _formatDuration(Duration d) {
@@ -36,12 +38,69 @@ class _PlayerScreenState extends State<PlayerScreen> {
     return active;
   }
 
+  Future<void> _toggleDownload(SongTrack track) async {
+    if (_downloads.isDownloading(track.id)) return;
+    if (_downloads.isDownloaded(track.id)) {
+      await _downloads.deleteDownload(track.id);
+      return;
+    }
+    await _downloads.downloadTrack(
+      track,
+      quality: widget.audioService.quality,
+    );
+    if (!mounted) return;
+    final err = _downloads.errorFor(track.id);
+    if (err != null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Download failed: $err')),
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
         title: const Text('Now Playing'),
         actions: [
+          ListenableBuilder(
+            listenable: Listenable.merge([widget.audioService, _downloads]),
+            builder: (context, _) {
+              final track = widget.audioService.currentTrack;
+              if (track == null) return const SizedBox.shrink();
+              final isDownloading = _downloads.isDownloading(track.id);
+              final isDownloaded = _downloads.isDownloaded(track.id);
+              final progress = _downloads.progressFor(track.id);
+
+              if (isDownloading) {
+                return Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 14),
+                  child: Center(
+                    child: SizedBox(
+                      width: 20,
+                      height: 20,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2.5,
+                        value: (progress != null && progress > 0) ? progress : null,
+                        color: const Color(0xFF94E2D5),
+                      ),
+                    ),
+                  ),
+                );
+              }
+
+              return IconButton(
+                tooltip: isDownloaded ? 'Remove offline copy' : 'Download offline',
+                icon: Icon(
+                  isDownloaded
+                      ? Icons.download_done_rounded
+                      : Icons.download_rounded,
+                  color: isDownloaded ? const Color(0xFF94E2D5) : Colors.white,
+                ),
+                onPressed: () => _toggleDownload(track),
+              );
+            },
+          ),
           IconButton(
             tooltip: _showLyrics ? 'Show Artwork' : 'Show SimpMusic Lyrics',
             icon: Icon(
@@ -54,7 +113,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
       ),
       body: SafeArea(
         child: ListenableBuilder(
-          listenable: widget.audioService,
+          listenable: Listenable.merge([widget.audioService, _downloads]),
           builder: (context, _) {
             final track = widget.audioService.currentTrack;
             if (track == null) {
@@ -92,6 +151,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
   }
 
   Widget _buildArtworkPanel(SongTrack track) {
+    final localThumb = _downloads.localThumbPathFor(track.id);
     return Center(
       child: AspectRatio(
         aspectRatio: 1,
@@ -102,13 +162,19 @@ class _PlayerScreenState extends State<PlayerScreen> {
             border: Border.all(color: const Color(0xFF313244)),
           ),
           clipBehavior: Clip.antiAlias,
-          child: track.thumbnailUrl != null
-              ? Image.network(
-                  track.thumbnailUrl!,
+          child: localThumb != null
+              ? Image.file(
+                  File(localThumb),
                   fit: BoxFit.cover,
                   errorBuilder: (_, __, ___) => const _FallbackArt(),
                 )
-              : const _FallbackArt(),
+              : (track.thumbnailUrl != null
+                  ? Image.network(
+                      track.thumbnailUrl!,
+                      fit: BoxFit.cover,
+                      errorBuilder: (_, __, ___) => const _FallbackArt(),
+                    )
+                  : const _FallbackArt()),
         ),
       ),
     );
@@ -163,7 +229,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                '${lyrics.provider} Â· ${lyrics.isSynced ? 'Synced' : 'Plain'}',
+                '${lyrics.provider} · ${lyrics.isSynced ? 'Synced' : 'Plain'}',
                 style: const TextStyle(
                   fontSize: 12,
                   fontWeight: FontWeight.w600,
