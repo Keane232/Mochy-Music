@@ -285,49 +285,126 @@ class PlaylistService extends ChangeNotifier {
     void Function(int current, int total, String label)? onProgress,
   }) async {
     onProgress?.call(0, 1, 'Consultando lista en YouTube...');
-    final browseId = listId.startsWith('VL') ? listId : 'VL$listId';
-    final response = await http
-        .post(
-          Uri.parse('https://www.youtube.com/youtubei/v1/browse?prettyPrint=false'),
-          headers: const {
-            'Content-Type': 'application/json',
-            'User-Agent':
-                'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36',
-          },
-          body: jsonEncode({
-            'context': {
-              'client': {
-                'clientName': 'WEB',
-                'clientVersion': '2.20241126.01.00',
-              },
-            },
-            'browseId': browseId,
-          }),
-        )
-        .timeout(const Duration(seconds: 20));
-
-    if (response.statusCode < 200 || response.statusCode >= 300) {
-      throw Exception('YouTube devolvio HTTP ${response.statusCode}.');
-    }
-
-    final decoded = jsonDecode(response.body);
-    if (decoded is! Map<String, dynamic>) {
-      throw Exception('Respuesta invalida de YouTube.');
-    }
-
-    final extractedTitle = _extractYouTubePlaylistTitle(decoded);
     final tracks = <SongTrack>[];
     final seenIds = <String>{};
-    _collectYouTubeTracks(decoded, tracks, seenIds);
+    String? extractedTitle;
+
+    const webHeaders = {
+      'Content-Type': 'application/json',
+      'User-Agent':
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36',
+    };
+
+    // 1. Para playlists fijas (PL..., OLAK...) intentar /browse primero
+    if (!listId.startsWith('RD')) {
+      try {
+        final browseId = listId.startsWith('VL') ? listId : 'VL$listId';
+        final response = await http
+            .post(
+              Uri.parse('https://www.youtube.com/youtubei/v1/browse?prettyPrint=false'),
+              headers: webHeaders,
+              body: jsonEncode({
+                'context': {
+                  'client': {
+                    'clientName': 'WEB',
+                    'clientVersion': '2.20241126.01.00',
+                  },
+                },
+                'browseId': browseId,
+              }),
+            )
+            .timeout(const Duration(seconds: 20));
+
+        if (response.statusCode >= 200 && response.statusCode < 300) {
+          final decoded = jsonDecode(response.body);
+          if (decoded is Map<String, dynamic>) {
+            extractedTitle ??= _extractYouTubePlaylistTitle(decoded);
+            _collectYouTubeTracks(decoded, tracks, seenIds);
+          }
+        }
+      } catch (_) {
+        // Continuar con /next como respaldo
+      }
+    }
+
+    // 2. Para Mixes/Radios (RD...) o listas no devueltas por /browse, usar /next
+    if (tracks.isEmpty) {
+      onProgress?.call(0, 1, 'Resolviendo Mix / Cola de YouTube...');
+      try {
+        final nextResp = await http
+            .post(
+              Uri.parse('https://www.youtube.com/youtubei/v1/next?prettyPrint=false'),
+              headers: webHeaders,
+              body: jsonEncode({
+                'context': {
+                  'client': {
+                    'clientName': 'WEB',
+                    'clientVersion': '2.20241126.01.00',
+                  },
+                },
+                'playlistId': listId,
+              }),
+            )
+            .timeout(const Duration(seconds: 20));
+
+        if (nextResp.statusCode >= 200 && nextResp.statusCode < 300) {
+          final decoded = jsonDecode(nextResp.body);
+          if (decoded is Map<String, dynamic>) {
+            extractedTitle ??= _extractYouTubePlaylistTitle(decoded);
+            _collectYouTubeTracks(decoded, tracks, seenIds);
+          }
+        }
+      } catch (_) {
+        // Continuar con YouTube Music WEB_REMIX
+      }
+    }
+
+    // 3. Respaldo adicional con YouTube Music (WEB_REMIX)
+    if (tracks.isEmpty) {
+      try {
+        final remixResp = await http
+            .post(
+              Uri.parse('https://music.youtube.com/youtubei/v1/next?prettyPrint=false'),
+              headers: {
+                ...webHeaders,
+                'Origin': 'https://music.youtube.com',
+                'Referer': 'https://music.youtube.com/',
+              },
+              body: jsonEncode({
+                'context': {
+                  'client': {
+                    'clientName': 'WEB_REMIX',
+                    'clientVersion': '1.20241127.01.00',
+                  },
+                },
+                'playlistId': listId,
+              }),
+            )
+            .timeout(const Duration(seconds: 20));
+
+        if (remixResp.statusCode >= 200 && remixResp.statusCode < 300) {
+          final decoded = jsonDecode(remixResp.body);
+          if (decoded is Map<String, dynamic>) {
+            extractedTitle ??= _extractYouTubePlaylistTitle(decoded);
+            _collectYouTubeTracks(decoded, tracks, seenIds);
+          }
+        }
+      } catch (_) {
+        // Sin mas respaldos
+      }
+    }
 
     if (tracks.isEmpty) {
-      throw Exception('No se encontraron canciones publicas en esa lista de YouTube.');
+      throw Exception(
+        'No se encontraron canciones publicas en esa lista de YouTube. Si es privada, cambiala a Publica u Oculta.',
+      );
     }
 
     onProgress?.call(tracks.length, tracks.length, 'Importadas ${tracks.length} canciones');
+    final defaultTitle = listId.startsWith('RD') ? 'Mix de YouTube' : 'Lista de YouTube';
     final finalName = (customName != null && customName.trim().isNotEmpty)
         ? customName.trim()
-        : (extractedTitle ?? 'Lista de YouTube');
+        : (extractedTitle ?? defaultTitle);
 
     return createPlaylist(
       finalName,
@@ -355,6 +432,25 @@ class PlaylistService extends ChangeNotifier {
         }
       }
     }
+    final contents = root['contents'];
+    if (contents is Map<String, dynamic>) {
+      final twoCol = contents['twoColumnWatchNextResults'];
+      if (twoCol is Map<String, dynamic>) {
+        final plOuter = twoCol['playlist'];
+        if (plOuter is Map<String, dynamic>) {
+          final plInner = plOuter['playlist'];
+          if (plInner is Map<String, dynamic>) {
+            if (plInner['title'] is String && (plInner['title'] as String).isNotEmpty) {
+              return plInner['title'] as String;
+            }
+            final titleText = _readRunsText(plInner['titleText']);
+            if (titleText != null && titleText.isNotEmpty) {
+              return titleText;
+            }
+          }
+        }
+      }
+    }
     return null;
   }
 
@@ -379,6 +475,27 @@ class PlaylistService extends ChangeNotifier {
         final artist = _readRunsText(pvr['shortBylineText']) ?? 'YouTube';
         final durationSec = int.tryParse((pvr['lengthSeconds'] ?? '').toString()) ??
             parseDurationSeconds(_readRunsText(pvr['lengthText']));
+        out.add(
+          SongTrack(
+            id: videoId,
+            title: title,
+            artist: artist,
+            durationSeconds: durationSec,
+            thumbnailUrl: 'https://i.ytimg.com/vi/$videoId/hqdefault.jpg',
+          ),
+        );
+      }
+    }
+
+    final ppvr = node['playlistPanelVideoRenderer'];
+    if (ppvr is Map<String, dynamic>) {
+      final videoId = ppvr['videoId'] as String? ?? '';
+      if (videoId.isNotEmpty && seenIds.add(videoId)) {
+        final title = _readRunsText(ppvr['title']) ?? 'Unknown Title';
+        final artist = _readRunsText(ppvr['shortBylineText']) ??
+            _readRunsText(ppvr['longBylineText']) ??
+            'YouTube';
+        final durationSec = parseDurationSeconds(_readRunsText(ppvr['lengthText']));
         out.add(
           SongTrack(
             id: videoId,
@@ -465,53 +582,90 @@ class PlaylistService extends ChangeNotifier {
     final kind = segments[typeIdx];
     final spotifyId = segments[typeIdx + 1];
 
+    final queryParams = <String, String>{};
+    final pt = uri.queryParameters['pt'];
+    if (pt != null && pt.isNotEmpty) {
+      queryParams['pt'] = pt;
+    }
+
     onProgress?.call(0, 1, 'Leyendo lista de Spotify...');
+    const browserHeaders = {
+      'User-Agent':
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36',
+      'Accept-Language': 'en-US,en;q=0.9',
+    };
+
+    String? spTitle;
+    final queries = <String>[];
+
+    // 1. Intentar pagina embed de Spotify
+    final embedUri = Uri.https(
+      'open.spotify.com',
+      '/embed/$kind/$spotifyId',
+      queryParams.isEmpty ? null : queryParams,
+    );
     final embedResp = await http
-        .get(
-          Uri.parse('https://open.spotify.com/embed/$kind/$spotifyId'),
-          headers: const {
-            'User-Agent':
-                'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36',
-          },
-        )
+        .get(embedUri, headers: browserHeaders)
         .timeout(const Duration(seconds: 20));
 
-    if (embedResp.statusCode < 200 || embedResp.statusCode >= 300) {
-      throw Exception('Spotify devolvio HTTP ${embedResp.statusCode}. Asegurate de que sea publica.');
-    }
-
-    final match = RegExp(
-      r'<script id="__NEXT_DATA__" type="application/json">(.*?)</script>',
-      dotAll: true,
-    ).firstMatch(embedResp.body);
-    if (match == null) {
-      throw Exception('No se pudieron extraer las canciones del enlace de Spotify.');
-    }
-
-    final nextData = jsonDecode(match.group(1)!);
-    if (nextData is! Map<String, dynamic>) {
-      throw Exception('Formato de datos inesperado en Spotify.');
-    }
-
-    final entity = nextData['props']?['pageProps']?['state']?['data']?['entity'];
-    if (entity is! Map<String, dynamic>) {
-      throw Exception('No se encontro el contenido de la playlist en Spotify.');
-    }
-
-    final spTitle = entity['title'] as String? ?? 'Lista de Spotify';
-    final trackList = entity['trackList'];
-    if (trackList is! List || trackList.isEmpty) {
-      throw Exception('La lista de Spotify esta vacia.');
-    }
-
-    final queries = <String>[];
-    for (final item in trackList) {
-      if (item is Map<String, dynamic>) {
-        final t = item['title'] as String? ?? '';
-        final sub = item['subtitle'] as String? ?? '';
-        final q = '$t $sub'.trim();
-        if (q.isNotEmpty) queries.add(q);
+    if (embedResp.statusCode >= 200 && embedResp.statusCode < 300) {
+      final match = RegExp(
+        r'<script id="__NEXT_DATA__" type="application/json">(.*?)</script>',
+        dotAll: true,
+      ).firstMatch(embedResp.body);
+      if (match != null) {
+        final nextData = jsonDecode(match.group(1)!);
+        _extractSpotifyFromJson(nextData, queries, (t) => spTitle ??= t);
       }
+    }
+
+    // 2. Respaldo: pagina web principal de Spotify
+    if (queries.isEmpty) {
+      final webUri = Uri.https(
+        'open.spotify.com',
+        '/$kind/$spotifyId',
+        queryParams.isEmpty ? null : queryParams,
+      );
+      final webResp = await http
+          .get(webUri, headers: browserHeaders)
+          .timeout(const Duration(seconds: 20));
+
+      if (webResp.statusCode >= 200 && webResp.statusCode < 300) {
+        final match = RegExp(
+          r'<script id="__NEXT_DATA__" type="application/json">(.*?)</script>',
+          dotAll: true,
+        ).firstMatch(webResp.body);
+        if (match != null) {
+          final nextData = jsonDecode(match.group(1)!);
+          _extractSpotifyFromJson(nextData, queries, (t) => spTitle ??= t);
+        }
+
+        if (queries.isEmpty) {
+          final titleMatch = RegExp(r'<title>(.*?)</title>', dotAll: true)
+              .firstMatch(webResp.body);
+          if (titleMatch != null) {
+            spTitle ??= titleMatch
+                .group(1)!
+                .replaceAll(RegExp(r'\s*\|\s*Spotify.*$'), '')
+                .trim();
+          }
+          final ariaMatches = RegExp(
+            r'aria-label="([^"]+)"[^>]*href="/track/[A-Za-z0-9]+"',
+          ).allMatches(webResp.body);
+          for (final m in ariaMatches) {
+            final label = m.group(1)?.trim() ?? '';
+            if (label.isNotEmpty && !queries.contains(label)) {
+              queries.add(label);
+            }
+          }
+        }
+      }
+    }
+
+    if (queries.isEmpty) {
+      throw Exception(
+        'No se pudo leer la lista de Spotify. Verifica que la playlist sea publica (Spotify bloquea listas privadas o Mixes personalizados como Descubrimiento semanal).',
+      );
     }
 
     final resolvedTracks = <SongTrack>[];
@@ -540,7 +694,7 @@ class PlaylistService extends ChangeNotifier {
 
     final finalName = (customName != null && customName.trim().isNotEmpty)
         ? customName.trim()
-        : spTitle;
+        : (spTitle ?? 'Lista de Spotify');
 
     return createPlaylist(
       finalName,
@@ -548,6 +702,73 @@ class PlaylistService extends ChangeNotifier {
       source: 'Spotify',
       sourceUrl: sourceUrl,
     );
+  }
+
+  void _extractSpotifyFromJson(
+    dynamic node,
+    List<String> outQueries,
+    void Function(String title) onTitle,
+  ) {
+    if (node is List) {
+      for (final item in node) {
+        _extractSpotifyFromJson(item, outQueries, onTitle);
+      }
+      return;
+    }
+    if (node is! Map<String, dynamic>) return;
+
+    final trackList = node['trackList'];
+    if (trackList is List && trackList.isNotEmpty) {
+      final candidateTitle = node['title'] ?? node['name'];
+      if (candidateTitle is String && candidateTitle.trim().isNotEmpty) {
+        onTitle(candidateTitle.trim());
+      }
+      for (final item in trackList) {
+        if (item is Map<String, dynamic>) {
+          final t = (item['title'] ?? item['name'] ?? '').toString().trim();
+          var sub = (item['subtitle'] ?? '').toString().trim();
+          if (sub.isEmpty && item['artists'] is List) {
+            sub = (item['artists'] as List)
+                .whereType>()
+                .map((a) => (a['name'] ?? '').toString().trim())
+                .where((s) => s.isNotEmpty)
+                .join(', ');
+          }
+          final q = '$t $sub'.trim();
+          if (q.isNotEmpty && !outQueries.contains(q)) {
+            outQueries.add(q);
+          }
+        }
+      }
+    }
+
+    final items = node['items'];
+    if (items is List && items.isNotEmpty) {
+      for (final entry in items) {
+        if (entry is Map<String, dynamic>) {
+          final trackObj = entry['track'] is Map<String, dynamic>
+              ? entry['track'] as Map<String, dynamic>
+              : entry;
+          final name = (trackObj['name'] ?? '').toString().trim();
+          final artists = trackObj['artists'];
+          if (name.isNotEmpty && artists is List) {
+            final artistNames = artists
+                .whereType>()
+                .map((a) => (a['name'] ?? '').toString().trim())
+                .where((s) => s.isNotEmpty)
+                .join(', ');
+            final q = '$name $artistNames'.trim();
+            if (q.isNotEmpty && !outQueries.contains(q)) {
+              outQueries.add(q);
+            }
+          }
+        }
+      }
+    }
+
+    for (final val in node.values) {
+      _extractSpotifyFromJson(val, outQueries, onTitle);
+    }
   }
 
   Future<MusicPlaylist> _importPlainTextLines(
